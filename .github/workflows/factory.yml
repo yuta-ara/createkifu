@@ -1,0 +1,138 @@
+name: Kigan question factory
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/factory.yml']
+permissions:
+  contents: read
+concurrency:
+  group: kigan-question-factory
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && vars.FACTORY_PAUSED != '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      stage: ${{ steps.input.outputs.stage }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install boto3==1.38.46
+      - id: input
+        env:
+          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: python factory/storage.py discover
+      - if: steps.input.outputs.stage == 'build'
+        run: |
+          python -m pip install python-shogi==1.1.1
+          npm install --no-save --ignore-scripts tsshogi@2.3.4
+          python factory/analyse.py plan
+      - if: steps.input.outputs.stage == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared
+          path: plan/
+          retention-days: 3
+  engine:
+    needs: prepare
+    if: needs.prepare.outputs.stage == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Build pinned YaneuraOu and download Suisho5
+        run: |
+          set -euo pipefail
+          git init yaneuraou
+          git -C yaneuraou remote add origin https://github.com/yaneurao/YaneuraOu.git
+          git -C yaneuraou fetch --depth=1 origin 599378d420fa9a8cdae9b1b816615313d41ccf6e
+          git -C yaneuraou checkout --detach FETCH_HEAD
+          make -C yaneuraou/source -j"$(nproc)" normal TARGET_CPU=AVX2 COMPILER=g++ YANEURAOU_EDITION=YANEURAOU_ENGINE_NNUE
+          mkdir -p engine/eval /tmp/suisho
+          bin=$(find yaneuraou/source -maxdepth 1 -type f -executable -exec file {} \; | awk -F: '/ELF.*executable/{print $1;exit}')
+          test -n "$bin"
+          cp "$bin" engine/yaneuraou
+          curl -fL --retry 3 'https://github.com/yaneurao/YaneuraOu/releases/download/suisho5/Suisho5.7z' -o /tmp/suisho.7z
+          7z x -y /tmp/suisho.7z -o/tmp/suisho >/dev/null
+          evalfile=$(find /tmp/suisho -type f -iname nn.bin -print -quit)
+          test -n "$evalfile"
+          cp "$evalfile" engine/eval/nn.bin
+          (cd engine; sha256sum yaneuraou eval/nn.bin > SHA256SUMS)
+          git -C yaneuraou rev-parse HEAD > engine/engine-commit.txt
+          find yaneuraou -maxdepth 1 -iname 'license*' -exec cp {} engine/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-suisho5
+          path: engine/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  analyze:
+    needs: [prepare, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+          path: plan
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-suisho5
+          path: engine
+      - name: Replay and analyze every eligible position
+        run: |
+          set -euo pipefail
+          python -m pip install python-shogi==1.1.1
+          (cd engine; sha256sum -c SHA256SUMS)
+          chmod +x engine/yaneuraou
+          python -u factory/analyse.py ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: trial-*.jsonl.gz
+          if-no-files-found: error
+          retention-days: 3
+  stage:
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: combined
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+          path: combined
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-suisho5
+          path: engine
+      - run: |
+          cp engine/SHA256SUMS combined/
+          python -m pip install boto3==1.38.46
+      - name: Verify all 20 shards and stage in R2
+        env:
+          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python factory/storage.py stage
