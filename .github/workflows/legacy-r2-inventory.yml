@@ -1,0 +1,38 @@
+name: Inventory legacy R2 datasets
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/legacy-r2-inventory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - name: Read-only count by prefix
+        run: |
+          set -euo pipefail
+          aws s3api list-objects-v2 --bucket kigan-teacher-data --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" --output json > /tmp/inventory.json
+          python - <<'PY'
+          import json,collections
+          groups=collections.defaultdict(lambda:[0,0])
+          for o in json.load(open('/tmp/inventory.json')).get('Contents',[]):
+              k=o['Key'].split('/')
+              prefix='/'.join(k[:2]) if k[0]=='datasets' else k[0]
+              groups[prefix][0]+=1
+              groups[prefix][1]+=o['Size']
+          result=dict(sorted(groups.items()))
+          print('INVENTORY_JSON='+json.dumps(result))
+          import os
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Read-only legacy data inventory\n\n')
+              for prefix,(n,b) in result.items(): f.write(f'- {prefix}: {n:,} objects, {b:,} bytes\n')
+          PY
