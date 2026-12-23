@@ -1,0 +1,42 @@
+name: Check Cloudflare R2 connection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: "true"
+      R2_BUCKET: ${{ vars.R2_BUCKET || 'kigan-teacher-data' }}
+    steps:
+      - name: Check credentials and read access
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in R2_ACCOUNT_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_BUCKET; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required configuration: $name"
+              exit 1
+            fi
+          done
+          if [[ ! "$R2_ACCOUNT_ID" =~ ^[[:xdigit:]]{32}$ ]]; then
+            echo "::error::R2_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID"
+            exit 1
+          fi
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" \
+            --endpoint-url "$endpoint" \
+            --max-keys 1 --no-paginate \
+            --no-cli-pager --output json >/dev/null
+          echo "R2 connection and object-list permission verified."
+          echo "R2 connection and object-list permission verified. No objects written or deleted." >> "$GITHUB_STEP_SUMMARY"
