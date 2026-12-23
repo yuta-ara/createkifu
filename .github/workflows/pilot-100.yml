@@ -1,0 +1,142 @@
+name: 100-game YaneuraOu pilot
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pilot-100.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pilot-100
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare 100 original games and 20 shards
+        run: |
+          set -euo pipefail
+          python -m pip install python-shogi==1.1.1
+          curl -fL --retry 3 'https://github.com/yuta-ara/createkifu/releases/download/shogi/2chkifu.zip' -o /tmp/kifu.zip
+          python pilot/analyze.py prepare --zip /tmp/kifu.zip --out prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepared
+          path: prepared/
+          if-no-files-found: error
+          retention-days: 3
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Build pinned YaneuraOu and download Suisho5
+        run: |
+          set -euo pipefail
+          git init yaneuraou
+          git -C yaneuraou remote add origin https://github.com/yaneurao/YaneuraOu.git
+          git -C yaneuraou fetch --depth=1 origin 599378d420fa9a8cdae9b1b816615313d41ccf6e
+          git -C yaneuraou checkout --detach FETCH_HEAD
+          make -C yaneuraou/source -j"$(nproc)" normal TARGET_CPU=AVX2 COMPILER=g++ YANEURAOU_EDITION=YANEURAOU_ENGINE_NNUE
+          mkdir -p engine/eval /tmp/suisho
+          bin=$(find yaneuraou/source -maxdepth 1 -type f -executable -exec file {} \; | awk -F: '/ELF.*executable/{print $1;exit}')
+          test -n "$bin"
+          cp "$bin" engine/yaneuraou
+          curl -fL --retry 3 'https://github.com/yaneurao/YaneuraOu/releases/download/suisho5/Suisho5.7z' -o /tmp/suisho.7z
+          7z x -y /tmp/suisho.7z -o/tmp/suisho >/dev/null
+          evalfile=$(find /tmp/suisho -type f -iname nn.bin -print -quit)
+          test -n "$evalfile"
+          cp "$evalfile" engine/eval/nn.bin
+          (cd engine; sha256sum yaneuraou eval/nn.bin > SHA256SUMS)
+          git -C yaneuraou rev-parse HEAD > engine/engine-commit.txt
+          find yaneuraou -maxdepth 1 -iname 'license*' -exec cp {} engine/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-suisho5
+          path: engine/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  analyze:
+    needs: [prepare, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+          path: prepared
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-suisho5
+          path: engine
+      - name: Replay and analyze every eligible position
+        run: |
+          set -euo pipefail
+          python -m pip install python-shogi==1.1.1
+          (cd engine; sha256sum -c SHA256SUMS)
+          chmod +x engine/yaneuraou
+          python -u pilot/analyze.py analyze --input prepared/${{ matrix.shard }}.json --out results --engine engine/yaneuraou --shard ${{ matrix.shard }} --ms 1000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 3
+  summarize:
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+          path: combined
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+          path: combined
+      - name: Count raw positions and candidate yield
+        run: |
+          python -m pip install python-shogi==1.1.1
+          python pilot/analyze.py summarize --input combined --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pilot-summary
+          path: |
+            combined/summary.json
+            combined/manifest.json
+            combined/stats-*.json
+          retention-days: 14
+      - name: Write immutable pilot namespace in R2 (not live question paths)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: "true"
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'kigan-teacher-data' }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          prefix="pilot/createkifu/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}"
+          for f in combined/raw-*.jsonl.gz combined/candidates-*.jsonl.gz combined/summary.json combined/manifest.json; do
+            aws s3 cp "$f" "s3://$R2_BUCKET/$prefix/$(basename "$f")" --endpoint-url "$endpoint" --only-show-errors
+          done
+          echo "R2 pilot data saved under $prefix (production keys untouched)." >> "$GITHUB_STEP_SUMMARY"
