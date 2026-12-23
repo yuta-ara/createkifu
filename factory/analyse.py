@@ -1,8 +1,8 @@
 """Generate Kigan release assets. No access to Cloudflare from search processes."""
-import sys, os, json, gzip, random, re, subprocess, zipfile, hashlib
+import sys, json, gzip, random, re, subprocess, zipfile, hashlib
 from pathlib import Path as P
 sys.path.insert(0,str(P(__file__).resolve().parents[1]/'pilot'))
-from analyze import Engine, shogi, feature, decode, START, valid_pv
+from analyze import Engine, shogi, feature, decode, START
 import shogi.CSA, shogi.KIF
 
 def sha(b):
@@ -15,11 +15,12 @@ def game(z,n):
     s=decode(raw)
     if re.search(r'^\s*手合割[：:][ \t　]*(?!平手)[^\s　]',s,re.M): raise ValueError('handicap')
     n=n.filename
-    if P(n).suffix.lower()=='.ki2':
+    if P(n).suffix.lower() in ('.ki2','.ki2u'):
         s=re.split(r'^\s*変化[：:]',s,maxsplit=1,flags=re.M)[0]
         if re.search(r'^\s*手合割[：:]\s*(?!平手)[^\r\n]+',s,re.M) and not re.search(r'^\s*手合割[：:]\s*平手',s,re.M):
             raise ValueError('handicap')
         res=subprocess.run(['node',str(P(__file__).resolve().parents[1]/'pilot/parse_ki2.mjs')],input=s,text=True,capture_output=True,timeout=15)
+        if res.returncode and ('MODULE_NOT_FOUND' in res.stderr or 'Cannot find package' in res.stderr):raise ImportError('Missing KI2 parser')
         if res.returncode:raise ValueError('ki2_parse: '+res.stderr[-180:])
         game=json.loads(res.stdout)
         expected=len(re.findall(r'[▲△▽☗☖]\s*(?:[１２３４５６７８９1-9]|同)',s))
@@ -48,7 +49,7 @@ def plan():
     seen=set(task.pop('seen'))
     plan=[]; accepted=[]; errors=[]
     # Keep even worst-case 30s searches inside one job. Never skip a partial game.
-    limit=155 if task['first'] else 8200
+    limit=155 if task['first'] else 4800
     with zipfile.ZipFile('input.zip') as z:
         entries=[n for n in z.infolist() if P(n.filename).suffix.lower() in ('.ki2','.kif','.kifu','.csa','.txt') and not n.is_dir() and not n.filename.startswith('__MACOSX/')]
         # Use known pilot tranche for initial smoke run, then continue in stable order.
@@ -59,10 +60,10 @@ def plan():
             try:
                 k,moves=game(z,n)
                 if k in seen:raise ValueError('duplicate')
-            except (ValueError,IndexError,KeyError,TypeError,UnicodeError,AttributeError,RuntimeError,subprocess.TimeoutExpired,zipfile.BadZipFile,AssertionError) as err:
+            except (shogi.KIF.ParserException,ValueError,IndexError,KeyError,TypeError,UnicodeError,AttributeError,RuntimeError,subprocess.TimeoutExpired,zipfile.BadZipFile,AssertionError) as err:
                 errors.append([i,type(err).__name__,str(err).splitlines()[0][:80] if str(err) else 'invalid'])
                 end=i+1;continue
-            if plan and len(plan)+len(moves)-34>8400:break
+            if plan and len(plan)+len(moves)-34>5200:break
             end=i+1;seen.add(k);accepted.append(k)
             b=shogi.Board();last=None
             for ply,u in enumerate(moves,1):

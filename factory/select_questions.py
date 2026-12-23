@@ -1,6 +1,7 @@
 """Only publish legal five-line, 30-second records. Normalize the side to move."""
-import math,itertools
-from analyse import normal,flip,shogi,valid_pv,feature,sha,START
+import math
+from analyse import normal,flip,shogi,feature,sha,START
+from analyze import valid_pv
 
 def rate(v):return round(50+50*math.tanh(v/600),4)
 def select(row):

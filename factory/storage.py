@@ -1,5 +1,5 @@
 """R2 state for bounded, serial builds. Never grant the engine any cloud credentials."""
-import gzip, json, os, time, hashlib, subprocess
+import gzip, json, os, time, hashlib, subprocess, datetime
 from pathlib import Path
 import boto3
 from botocore.config import Config
@@ -29,6 +29,11 @@ class Store:
         self.puts=0
         note(f'R2 before step: {self.size} bytes, {self.count} objects')
         self.guard(0)
+        # Reserve before the first write; serialized workflow, UTC calendar months.
+        # Includes a full step allowance even on failures and bounded S3 retries.
+        self.ledger=ROOT+'write-budget/'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m')
+        self.reserved=int(self.read(self.ledger,b'0'))
+        if self.reserved+1024>800000:raise RuntimeError('monthly factory write budget exhausted')
     def guard(self,n):
         # Conservative cap on entire target bucket and build operations, not a billing meter.
         if self.size+n>=8_000_000_000 or self.count>=70000 or self.puts>=160:
@@ -40,6 +45,8 @@ class Store:
             return default
     def put(self,key,data):
         self.guard(len(data))
+        if not self.puts:
+            self.s.put_object(Bucket=BUCKET,Key=self.ledger,Body=str(self.reserved+1024).encode())
         self.s.put_object(Bucket=BUCKET,Key=key,Body=data)
         self.size+=len(data); self.puts+=1;self.count+=1
         if self.read(key)!=data:raise IOError('R2 verification failed: '+key)
@@ -77,7 +84,6 @@ def discover():
     output('idle')
 
 def stage():
-    import sys
     store=Store()
     meta=json.loads(Path('combined/meta.json').read_text())
     if store.state()['head']!=meta['parent'] or store.read(PENDING):raise ValueError('stale batch')
