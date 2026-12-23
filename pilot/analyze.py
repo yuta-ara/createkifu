@@ -33,8 +33,15 @@ def prepare(a):
         for idx,n in entries[:100]:
             try:
                 raw=z.read(n); s=decode(raw)
-                if P(n).suffix.lower()=='.ki2': raise ValueError('unsupported_ki2')
-                if s.lstrip().startswith(('V2.','N+','PI','P1')) or P(n).suffix.lower()=='.csa':
+                if P(n).suffix.lower()=='.ki2':
+                    s=re.split(r'^\s*変化[：:]',s,maxsplit=1,flags=re.M)[0]
+                    if re.search(r'^\s*手合割[：:]\s*(?!平手)[^\r\n]+',s,re.M) and not re.search(r'^\s*手合割[：:]\s*平手',s,re.M):
+                        raise ValueError('handicap')
+                    res=subprocess.run(['node',str(P(__file__).with_name('parse_ki2.mjs'))],input=s,text=True,capture_output=True,timeout=15)
+                    if res.returncode:raise ValueError('ki2_parse: '+res.stderr[-180:])
+                    game=json.loads(res.stdout)
+                    expected=len(re.findall(r'[▲△▽☗☖]\s*(?:[１２３４５６７８９1-9]|同)',s))
+                elif s.lstrip().startswith(('V2.','N+','PI','P1')) or P(n).suffix.lower()=='.csa':
                     game=shogi.CSA.Parser.parse_str(s)[0]
                     expected=len(re.findall(r'^[+-]\d{4}[A-Z]{2}',s,re.M))
                 else:
