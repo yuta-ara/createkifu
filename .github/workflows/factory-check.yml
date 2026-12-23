@@ -1,0 +1,38 @@
+name: Check factory inputs
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/factory-check.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Inspect release and availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate repos/$GITHUB_REPOSITORY/releases --jq '.[]|.assets[]|[.id,.name,.size,.digest]|@tsv'
+          curl -fsSL --retry 2 'https://github.com/yuta-ara/createkifu/releases/download/shogi/2chkifu.zip' -o /tmp/input.zip
+          python - <<'PY'
+          import zipfile,collections,pathlib
+          z=zipfile.ZipFile('/tmp/input.zip')
+          print('entries',len(z.namelist()),collections.Counter(pathlib.Path(p).suffix for p in z.namelist()).most_common(12))
+          print('example',ascii(z.namelist()[:4]))
+          PY
+          curl -fsS https://kigan-battle.businesswar-play-7f2.workers.dev/health | head -c 400
+      - name: Check account totals and metrics availability
+        env:
+          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          METRICS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          echo "metrics configured $METRICS"
+          endpoint="https://$ACCOUNT.r2.cloudflarestorage.com"
+          aws s3api list-buckets --endpoint-url "$endpoint" --query 'length(Buckets)' || true
+          aws s3api list-objects-v2 --bucket kigan-teacher-data --endpoint-url "$endpoint" --output json | python -c "import sys,json;x=json.load(sys.stdin).get('Contents',[]);print('object totals',len(x),sum(i['Size'] for i in x))"
