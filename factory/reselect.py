@@ -2,6 +2,7 @@
 import os,json,gzip,collections,re
 from storage import Store,ROOT,encode,zipdata,note,digest
 from quality import select4
+from analyse import normal,shogi,sha
 KEY='factory/selection-v2/current.json'
 MODES=('general','only_best','heaven_hell','endurance','close_call','avoid_blunder')
 def validate(q):
@@ -18,10 +19,11 @@ def rebuild(store,version,force=False):
     if not state['head']:raise ValueError('no source')
     old=json.loads(store.read(KEY,b'{}'))
     active={} if force else old
-    seen=set()
+    seen=set(); reserved=set()
     if active:
         seen=set(json.loads(gzip.decompress(store.read('datasets/'+active['version']+'/ids.json.gz'))))
         if len(seen)!=active['total']:raise ValueError('bad previous index')
+    if active:reserved=set(active.get('reserved',[]))
     previous=active.get('source',''); src=state['head']; todo=[]
     while src and src!=previous:
         if not re.fullmatch('kf-[0-9]+-[0-9]+',src) or src in todo:raise ValueError('invalid ancestry')
@@ -31,6 +33,7 @@ def rebuild(store,version,force=False):
     if not todo:
         note('Selection already current: '+previous);return
     rows=[];refs=collections.defaultdict(list);stats=collections.Counter()
+    practice={}; practice_version=active.get('practice',version)
     for src in reversed(todo):
         prefix=ROOT+src+'/'
         meta=json.loads(store.read(prefix+'meta.json')); blob=store.read(prefix+'search.jsonl.gz')
@@ -43,10 +46,26 @@ def rebuild(store,version,force=False):
             if rec[6] is None:continue
             stats['deep']+=1
             found=select4(rec)
+            # Report the result of the silver-retreat regression without publishing a board or move.
+            if not active and rec[1]<100 and '2P' in rec[2].split()[2].upper():
+                k=' '.join(normal(shogi.Board(rec[2])).split()[:3])
+                if sha(k.encode())[:24]=='0ba962f21805ced848ce19c6':
+                    note('Silver regression matched; selected='+str(bool(found)))
             if not found:continue
             q,groups=found
-            if q['id'] in seen:continue
+            if q['id'] in seen or q['id'] in reserved:continue
             validate(q)
+            if not active:
+                # Keep one fixed example per mode out of ranked play. Prefer scarce modes first.
+                key=next((m for m in ('avoid_blunder','heaven_hell','endurance','close_call','general','only_best') if m in groups and m not in practice),None)
+                if key is not None:
+                    reserved.add(q['id'])
+                    moves=[m for m,p in q['candidates']]
+                    offset=int(q['id'][:4],16)%4
+                    options=moves[offset:]+moves[:offset]
+                    practice[key]=dict(sfen=q['sfen'],options=options,candidates=q['candidates'],
+                        accepted=[moves[-1 if key=='avoid_blunder' else 0]],bestMove=moves[0],win_rate=q['win_rate'])
+                    continue
             seen.add(q['id'])
             for group in groups:refs[group].append(len(rows))
             stats[q['grade']]+=1
@@ -68,6 +87,10 @@ def rebuild(store,version,force=False):
     if force and old and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
     base='datasets/'+version+'/'
     if store.read(base+'manifest.json'):raise ValueError('immutable version already written')
+    if not active:
+        if len(practice)!=len(MODES):raise ValueError('missing tutorial')
+        practice['mixed']=practice.pop('general')
+        store.put(base+'practice.json',encode(practice))
     if len(rows)>36000:raise ValueError('split this full rebuild into multiple batches')
     for i in range(0,len(rows),256):
         obj=zipdata(rows[i:i+256])
@@ -75,7 +98,7 @@ def rebuild(store,version,force=False):
     store.put(base+'manifest.json',encode(dict(format=1,version=version,ms=30000,count=len(rows),blockSize=256,groups=groups,refs=dict(refs))))
     store.put(base+'ids.json.gz',zipdata(sorted(seen)))
     stats.update(active.get('stats',{}))
-    cat=dict(version=version,source=state['head'],policy=2,choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    cat=dict(version=version,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
     store.put(base+'catalog.json',encode(cat))
     if json.loads(store.read(KEY,b'{}'))!=old:raise ValueError('another selection was published')
     store.put(KEY,encode(cat))

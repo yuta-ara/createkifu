@@ -108,9 +108,9 @@ def assess(fs,indices,scores,played,short,danger,worst=False):
     opts=[fs[i] for i in indices]; a=opts[0]; goal=3 if worst else 0
     # A unique simple retreat from attack with no credible tactical alternative.
     if not worst and a['escape'] and a['quiet'] and not a['threat'] and not any(
-        f['saved']&a['saved'] or f['check'] or f['take']>=450 or f['move']==played or
-        (f['move']==short and f['purpose']) for f in opts[1:] if not f['loss']):return
+        f['saved']&a['saved'] or f['check'] or f['take']>=450 or (f['prom'] and f['payoff'] and f['move'] in (short,played)) for f in opts[1:] if not f['loss']):return
     if any(f['loss'] for f in opts[1:]):return
+    if worst and (opts[3]['risk'] and not opts[3]['payoff']):return
     if any(scores[0]-scores[j]>1500 for j in indices[1:]):return
     # A four-choice question cannot be padded with two aimless moves.
     if sum(not f['purpose'] and f['move'] not in (played,short) for f in opts[1:])>=2:return
@@ -127,7 +127,7 @@ def assess(fs,indices,scores,played,short,danger,worst=False):
         tags=classify(a,d,opts,played,scores[0]-scores[1],step,reason,danger)
         if not worst and obvious and (step<3 or p[i]<.25 or not tags):continue
         if not worst and a['quiet'] and a['escape'] and not a['threat'] and not (
-            d['saved']&a['saved'] or d['check'] or d['take']>=450 or d['move'] in (played,short)):continue
+            d['saved']&a['saved'] or d['check'] or d['take']>=450 or (d['prom'] and d['payoff'] and d['move'] in (played,short))):continue
         if d['move']==short and short!=a['move']:tags.append('search_flip')
         direct=(step%2==0 and d['path'][step-1]['taken'] in a['saved']) or 'order' in tags or 'early_king' in tags
         m=(15 if entropy>=1.85 else 10 if entropy>=1.65 else 5)+(10 if p[i]>=.25 else 5)
