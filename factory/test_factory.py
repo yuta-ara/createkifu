@@ -1,6 +1,6 @@
 import unittest,random
 from analyse import normal,shogi,flip
-from select_questions import select
+from select_questions import select,rate
 
 class FactoryTest(unittest.TestCase):
     def fixture(self,a=400):
@@ -17,6 +17,10 @@ class FactoryTest(unittest.TestCase):
                 u=rng.choice(list(p.legal_moves))
             c.append(dict(score_type='cp',score=a-300*i,pv=pv,move=pv[0]))
         return ['game',36,b.sfen(),c[1]['move'],None,c,c]
+    def test_rate(self):
+        for cp,expected in [(0,50),(100,54.157),(500,69.7059),(1000,84.1131),(-500,30.2941)]:
+            self.assertAlmostEqual(rate(cp),expected,places=3)
+        self.assertAlmostEqual(rate(1000)+rate(-1000),100,places=4)
     def test_pv(self):
         r=self.fixture()
         q,groups=select(r)
@@ -26,6 +30,9 @@ class FactoryTest(unittest.TestCase):
         for a,b in zip(q['lines'],r[-1]):
             self.assertEqual(list(map(flip,a['pv'])),b['pv'])
         self.assertIn('general',groups)
+        self.assertEqual(q['win_rate'],rate(q['eval_black']))
+        for line in q['lines']:self.assertEqual(line['rate'],rate(line['cp']))
+        self.assertEqual(q['candidates'],[[l['pv'][0],l['rate']] for l in q['lines'] if l['pv'][0] in {c[0] for c in q['candidates']}])
     def test_no_shallow(self):
         r=self.fixture();r[-1]=None;self.assertIsNone(select(r))
     def test_no_neutral(self):

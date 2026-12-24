@@ -3,7 +3,15 @@ import math
 from analyse import normal,flip,shogi,feature,sha,START
 from analyze import valid_pv
 
-def rate(v):return round(50+50*math.tanh(v/600),4)
+def rate(v):
+    # Logistic with scale 600, not tanh(v/600) (equivalent to scale 300).
+    # tanh is used here to remain stable at large negative engine scores.
+    return round(50+50*math.tanh(v/1200),4)
+
+def selection_strength(v):
+    # Keep the original category boundaries in evaluation space, so old immutable
+    # indexes and new batches select the same positions. This is NOT a win rate.
+    return round(50+50*math.tanh(v/600),4)
 def select(row):
     game,ply,sfen,u,last,short,c=row
     if not c or len(c)!=5 or any(l['score_type']!='cp' or not isinstance(l['score'],int) or len(l['pv'])<2 for l in c):return
@@ -19,7 +27,7 @@ def select(row):
         return (len({f[i]['piece'] for i in [0,1,j]}),u==c[j]['move'],len({(f[i]['king'],f[i]['capture'],f[i]['check']) for i in [0,1,j]}),-j)
     j=max(range(2,5),key=lure)
     if len({f[i]['piece'] for i in [0,1,j]})<2:j=2
-    p,t,v=map(rate,(a,scores[1],scores[j]))
+    p,t,v=map(selection_strength,(a,scores[1],scores[j]))
     modes=[];primary=None
     distinct=len({f[i]['piece'] for i in [0,1,j]})>=2
     quiet=not f[0]['capture'] and not f[0]['check']
@@ -32,7 +40,7 @@ def select(row):
     if last is not None and shogi.Move.from_usi(c[1]['move']).to_square==last:tags.append('recapture_lure')
     if not f[0]['capture'] and shogi.Move.from_usi(c[0]['pv'][1]).to_square==shogi.Move.from_usi(c[0]['move']).to_square:tags.append('offered_piece')
     if distinct and not f[0]['capture'] and -800<=a<=1200 and min(len(c[i]['pv']) for i in (0,1,j))>=3:
-        if (250<=gap<=800 or (200<=gap<=1000 and tags)) and round(p,1)>round(t,1):
+        if (250<=gap<=800 or (200<=gap<=1000 and tags)) and round(rate(a),1)>round(rate(scores[1]),1):
             if 90<=p<=98 and t<45:modes.append('heaven_hell')
             if 30<=p<45 and t<25:modes.append('endurance')
             modes.append('only_best')
@@ -51,7 +59,7 @@ def select(row):
     if len(set(l['pv'][0] for l in lines))!=5 or not all(valid_pv(shogi.Board(pos),l['pv']) for l in lines):
         raise ValueError('invalid normalized line')
     options=[[lines[i]['pv'][0],lines[i]['rate']] for i in (0,1,j)]
-    q=dict(id=key,ms=30000,sfen=pos,lines=lines,eval_black=a,win_rate=p,best_move=lines[0]['pv'][0],
+    q=dict(id=key,ms=30000,sfen=pos,lines=lines,eval_black=a,win_rate=lines[0]['rate'],best_move=lines[0]['pv'][0],
            candidates=options,played=convert(u),game=game,ply=ply,modes=modes,primary=primary,phase='middle' if ply<90 else 'end')
     if modes:q.update(grade='S' if tags else 'A',themes=tags)
     return q,groups+['all']
