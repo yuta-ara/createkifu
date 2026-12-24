@@ -1,0 +1,39 @@
+name: Curate four-choice questions
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Reselect all saved searches
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['factory/quality.py','factory/reselect.py','factory/test_quality.py','.github/workflows/curate.yml']
+  workflow_run:
+    workflows: ['Kigan question factory']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: kigan-four-choice
+  cancel-in-progress: false
+jobs:
+  curate:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python -m pip install python-shogi==1.1.1 boto3==1.38.46
+      - run: python factory/test_quality.py
+      - name: Select from verified R2 searches and atomically publish a separate training catalog
+        env:
+          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          REBUILD: ${{ github.event_name == 'push' || inputs.rebuild == true }}
+        run: python -u factory/reselect.py

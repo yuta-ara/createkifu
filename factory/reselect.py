@@ -1,0 +1,87 @@
+"""Rebuild training only, from verified search blobs. Never move the engine cursor."""
+import os,json,gzip,collections,re
+from storage import Store,ROOT,encode,zipdata,note,digest
+from quality import select4
+KEY='factory/selection-v2/current.json'
+MODES=('general','only_best','heaven_hell','endurance','close_call','avoid_blunder')
+def validate(q):
+    opts=q['candidates']; lines=q['lines']; metrics=q['quality']
+    if len(lines)!=5 or len(opts)!=4 or len(set(m for m,p in opts))!=4:raise ValueError('invalid options')
+    if q['best_move']!=opts[0][0] or q['win_rate']!=opts[0][1]:raise ValueError('invalid answer')
+    if not all(any(l['pv'][0]==m and l['rate']==p for l in lines) for m,p in opts):raise ValueError('wrong choice rate')
+    if metrics['points']!=sum(metrics[k] for k in ('ambiguity','surprise','explanation')) or not 60<=metrics['points']<=100:raise ValueError('quality')
+    rates=[round(p,1) for m,p in opts]
+    if rates!=sorted(rates,reverse=True) or (rates[-2]<=rates[-1] if 'avoid_blunder' in q['modes'] else rates[0]<=rates[1]):raise ValueError('ambiguous answer')
+
+def rebuild(store,version,force=False):
+    state=store.state()
+    if not state['head']:raise ValueError('no source')
+    old=json.loads(store.read(KEY,b'{}'))
+    active={} if force else old
+    seen=set()
+    if active:
+        seen=set(json.loads(gzip.decompress(store.read('datasets/'+active['version']+'/ids.json.gz'))))
+        if len(seen)!=active['total']:raise ValueError('bad previous index')
+    previous=active.get('source',''); src=state['head']; todo=[]
+    while src and src!=previous:
+        if not re.fullmatch('kf-[0-9]+-[0-9]+',src) or src in todo:raise ValueError('invalid ancestry')
+        todo.append(src)
+        src=json.loads(store.read(ROOT+src+'/meta.json'))['parent']
+    if src!=previous:raise ValueError('source chain diverged')
+    if not todo:
+        note('Selection already current: '+previous);return
+    rows=[];refs=collections.defaultdict(list);stats=collections.Counter()
+    for src in reversed(todo):
+        prefix=ROOT+src+'/'
+        meta=json.loads(store.read(prefix+'meta.json')); blob=store.read(prefix+'search.jsonl.gz')
+        if meta['version']!=src or digest(blob)!=meta['checksum']:raise ValueError('search integrity')
+        raw=gzip.decompress(blob).splitlines()
+        if len(raw)!=meta['positions']:raise ValueError('incomplete source')
+        stats['positions']+=len(raw)
+        for line in raw:
+            rec=json.loads(line)
+            if rec[6] is None:continue
+            stats['deep']+=1
+            found=select4(rec)
+            if not found:continue
+            q,groups=found
+            if q['id'] in seen:continue
+            validate(q)
+            seen.add(q['id'])
+            for group in groups:refs[group].append(len(rows))
+            stats[q['grade']]+=1
+            stats['capture']+=int(q['quality']['capture'])
+            stats['retake']+=int(q['quality']['retake'])
+            stats['risky_capture']+=int('risky_capture' in q['themes'])
+            stats['general_capture']+=int('general' in groups and q['quality']['capture'])
+            rows.append(q)
+        note(f"Read {src}: {len(raw)} positions; cumulative accepted {len(rows)}")
+    batches=active.get('batches',[]).copy()
+    groups={k:len(v) for k,v in refs.items()}
+    if rows:batches.append(dict(version=version,groups=groups,count=len(rows)))
+    totals=collections.Counter()
+    for batch in batches:totals.update(batch['groups'])
+    note('Selection counts: '+str(dict(stats))+'; modes: '+str(dict(totals)))
+    if totals['general']<5 or any(not totals[m] for m in MODES):raise ValueError('insufficient mode coverage')
+    if not active and not stats['general_capture']:raise ValueError('missing capture answers')
+    if sum(x['count'] for x in batches)!=len(seen):raise ValueError('count mismatch')
+    if force and old and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
+    base='datasets/'+version+'/'
+    if store.read(base+'manifest.json'):raise ValueError('immutable version already written')
+    if len(rows)>36000:raise ValueError('split this full rebuild into multiple batches')
+    for i in range(0,len(rows),256):
+        obj=zipdata(rows[i:i+256])
+        store.put(base+f'blocks/{i//256:06d}.json.gz',obj)
+    store.put(base+'manifest.json',encode(dict(format=1,version=version,ms=30000,count=len(rows),blockSize=256,groups=groups,refs=dict(refs))))
+    store.put(base+'ids.json.gz',zipdata(sorted(seen)))
+    stats.update(active.get('stats',{}))
+    cat=dict(version=version,source=state['head'],policy=2,choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    store.put(base+'catalog.json',encode(cat))
+    if json.loads(store.read(KEY,b'{}'))!=old:raise ValueError('another selection was published')
+    store.put(KEY,encode(cat))
+    note(f"Activated four-choice catalog {version} for {state['head']}, total {len(seen)}, stats {dict(stats)}")
+
+if __name__=='__main__':
+    v='q4-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+    store=Store()
+    rebuild(store,v,os.getenv('REBUILD')=='true')
