@@ -2,13 +2,13 @@ name: Kigan question factory
 on:
   schedule:
     # Stagger away from the previous slot; GitHub schedules use UTC.
-    - cron: '43 */2 * * *'
+    - cron: '43 * * * *'
   release:
     types: [published]
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/factory.yml']
+    paths: ['.github/workflows/factory.yml', '.github/factory-trigger.txt']
 permissions:
   contents: read
 concurrency:
