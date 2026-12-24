@@ -1,7 +1,8 @@
 name: Kigan question factory
 on:
   schedule:
-    - cron: '17 */2 * * *'
+    # Stagger away from the previous slot; GitHub schedules use UTC.
+    - cron: '43 */2 * * *'
   release:
     types: [published]
   workflow_dispatch:
