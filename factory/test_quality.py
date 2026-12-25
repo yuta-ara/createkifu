@@ -27,4 +27,35 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(evidence(a,d),(2,'check'))
         self.assertEqual(evidence(a,a),(None,None))
 
-if __name__=='__main__':unittest.main()
+    def test_exchange(self):
+        b=s.Board('8k/9/3s5/4p4/3GR4/9/9/9/4K4 b - 35')
+        m=['5e5d','6c5d','6e5d','1a1b','5i5h']
+        a=features(b,dict(move=m[0],pv=m),None,attacked(b))
+        self.assertTrue(a['contacted'])
+        self.assertEqual(a['cost']['local'],-450)
+        self.assertIsNone(cost(a['path'][:3])['end'])
+        self.assertEqual(a['cost']['end'],-450)
+        d=dict(saved={a['src']},take=0)
+        for net,tag in [(0,'risky_capture'),(-800,'minimize')]:
+            ex=compare(a['path'],[dict(e,net=net,plain=net) for e in a['path']])
+            tags=exchange_tags(a,d,ex,300,True,'material')
+            self.assertIn(tag,tags)
+            if net<0:self.assertNotIn('risky_capture',tags)
+        self.assertIsNone(compare(a['path'][:3],a['path']))
+    def test_declined(self):
+        b=s.Board('8k/9/3s5/4p4/4R4/9/9/9/4K4 b - 35')
+        f=features(b,dict(move='5e5d',pv=['5e5d','1a1b','5d5e']),None,attacked(b))
+        self.assertTrue(f['exposed'] and not f['paid'])
+        self.assertEqual(exchange_tags(f,f,None,400,False,None),['not_taken'])
+    def test_drop(self):
+        b=s.Board('8k/9/3s5/9/9/9/9/9/4K4 b S 35')
+        f=features(b,dict(move='S*5d',pv=['S*5d','6c5d','5i5h','1a1b']),None,attacked(b))
+        self.assertTrue(f['paid'])
+        self.assertEqual(f['cost']['end'],-450)
+        ex=compare(f['path'],[dict(e,net=0,plain=0) for e in f['path']])
+        self.assertIn('sacrifice',exchange_tags(f,dict(saved=set(),take=0),ex,400,True,'prevention'))
+        self.assertNotIn('sacrifice',exchange_tags(f,dict(saved=set(),take=0),ex,400,False,'material'))
+    def test_pinned(self):
+        b=s.Board('3k5/9/3s5/4R4/9/9/9/9/3LK4 w - 36')
+        self.assertFalse(capture(b,s.WHITE,s.SQUARE_NAMES.index('5d')))
+if __name__=="__main__":unittest.main()

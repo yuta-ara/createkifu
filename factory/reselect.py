@@ -1,7 +1,7 @@
 """Rebuild training only, from verified search blobs. Never move the engine cursor."""
 import os,json,gzip,collections,re
 from storage import Store,ROOT,encode,zipdata,note,digest
-from quality import select4
+from quality import select4,RARE
 from analyse import normal,shogi,sha
 KEY='factory/selection-v2/current.json'
 MODES=('general','only_best','heaven_hell','endurance','close_call','avoid_blunder')
@@ -18,7 +18,9 @@ def rebuild(store,version,force=False):
     state=store.state()
     if not state['head']:raise ValueError('no source')
     old=json.loads(store.read(KEY,b'{}'))
+    force=force or old.get('revision')!='2.1'
     active={} if force else old
+    prior_ids=set(json.loads(gzip.decompress(store.read('datasets/'+old['version']+'/ids.json.gz')))) if force and old else set()
     seen=set(); reserved=set()
     if active:
         seen=set(json.loads(gzip.decompress(store.read('datasets/'+active['version']+'/ids.json.gz'))))
@@ -41,15 +43,17 @@ def rebuild(store,version,force=False):
         raw=gzip.decompress(blob).splitlines()
         if len(raw)!=meta['positions']:raise ValueError('incomplete source')
         stats['positions']+=len(raw)
-        for line in raw:
-            rec=json.loads(line)
+        records=list(map(json.loads,raw))
+        predecessors={(r[0],r[1]+1):(r[2],r[3]) for r in records}
+        for rec in records:
             if rec[6] is None:continue
             stats['deep']+=1
-            found=select4(rec)
+            found=select4(rec,predecessors.get((rec[0],rec[1])))
             # Report the result of the silver-retreat regression without publishing a board or move.
             if not active and rec[1]<100 and '2P' in rec[2].split()[2].upper():
                 k=' '.join(normal(shogi.Board(rec[2])).split()[:3])
                 if sha(k.encode())[:24]=='0ba962f21805ced848ce19c6':
+                    if found:raise ValueError('obvious silver retreat admitted')
                     note('Silver regression matched; selected='+str(bool(found)))
             if not found:continue
             q,groups=found
@@ -73,6 +77,13 @@ def rebuild(store,version,force=False):
             stats['retake']+=int(q['quality']['retake'])
             stats['risky_capture']+=int('risky_capture' in q['themes'])
             stats['general_capture']+=int('general' in groups and q['quality']['capture'])
+            metrics=q['quality']
+            if metrics['exchange']:stats['settled']+=1
+            if metrics['hitLast']:stats['hit_last']+=1
+            if metrics['direct']:stats['direct']+=1
+            if set(q['themes'])&RARE:stats['sacrifice_family']+=1
+            for tag in set(q['themes']):
+                refs['theme_'+tag].append(len(rows))
             rows.append(q)
         note(f"Read {src}: {len(raw)} positions; cumulative accepted {len(rows)}")
     batches=active.get('batches',[]).copy()
@@ -84,7 +95,9 @@ def rebuild(store,version,force=False):
     if totals['general']<5 or any(not totals[m] for m in MODES):raise ValueError('insufficient mode coverage')
     if not active and not stats['general_capture']:raise ValueError('missing capture answers')
     if sum(x['count'] for x in batches)!=len(seen):raise ValueError('count mismatch')
-    if force and old and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
+    if force and old:
+        note(f"Compared with {old['version']}: retained={len(seen&prior_ids)}, new={len(seen-prior_ids)}, retired={len(prior_ids-seen)}")
+    if force and old.get('revision')=='2.1' and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
     base='datasets/'+version+'/'
     if store.read(base+'manifest.json'):raise ValueError('immutable version already written')
     if not active:
@@ -98,7 +111,9 @@ def rebuild(store,version,force=False):
     store.put(base+'manifest.json',encode(dict(format=1,version=version,ms=30000,count=len(rows),blockSize=256,groups=groups,refs=dict(refs))))
     store.put(base+'ids.json.gz',zipdata(sorted(seen)))
     stats.update(active.get('stats',{}))
-    cat=dict(version=version,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    cat=dict(version=version,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,revision='2.1',choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    if old and old.get('revision')!='2.1' and (totals['general']<50 or len(seen)<100):
+        raise ValueError('insufficient coverage after revision')
     store.put(base+'catalog.json',encode(cat))
     if json.loads(store.read(KEY,b'{}'))!=old:raise ValueError('another selection was published')
     store.put(KEY,encode(cat))
