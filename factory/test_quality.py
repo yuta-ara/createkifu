@@ -72,4 +72,28 @@ class QualityTest(unittest.TestCase):
     def test_pinned(self):
         b=s.Board('3k5/9/3s5/4R4/9/9/9/9/3LK4 w - 36')
         self.assertFalse(capture(b,s.WHITE,s.SQUARE_NAMES.index('5d')))
+    def test_gold_cleanup(self):
+        # 4g5g removes a promoted pawn which otherwise simply takes the gold.
+        b=s.Board('8k/9/9/9/9/9/4+pG3/9/4K4 b - 37')
+        def line(pv):return features(b,dict(move=pv[0],pv=pv),None,attacked(b))
+        a=line(['4g5g','1a1b','5g5f'])
+        d=line(['5i4i','5g4g','4i3i'])
+        self.assertTrue(a['free'])
+        self.assertTrue(a['contacted'])
+        for t in (2,3):
+            self.assertIsNone(capture_decision(a,d,[],t,'material',True,None,.27,.32,d['move'],None))
+    def test_competing_capturers(self):
+        b=s.Board('8k/9/9/9/9/9/4+pG3/5S3/4K4 b - 37')
+        def line(pv):return features(b,dict(move=pv[0],pv=pv),None,attacked(b))
+        a=line(['4g5g','1a1b','5g5f'])
+        d=line(['4h5g','1a1b','5g5f'])
+        for direct,result in [(False,None),(True,'choice_of_capturer')]:
+            self.assertEqual(capture_decision(a,d,[],3,'fork',direct,None,.3,.31,None,None),result)
+    def test_keep_costly_rook(self):
+        b=s.Board('8k/9/3s5/4p4/3GR4/9/9/9/4K4 b - 35')
+        def line(pv):return features(b,dict(move=pv[0],pv=pv),None,attacked(b))
+        a=line(['5e5d','6c5d','6e5d','1a1b','5i5h'])
+        d=line(['5e4e','1a1b','5i5h'])
+        self.assertEqual(capture_decision(a,d,[],3,'fork',True,None,.16,.4,None,None),'costly_trade')
+        self.assertEqual(capture_decision(a,d,['risky_capture'],3,'fork',True,None,.16,.4,None,None),'sacrifice')
 if __name__=="__main__":unittest.main()

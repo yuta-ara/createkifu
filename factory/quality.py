@@ -282,6 +282,54 @@ def classify(a,d,opts,played,gap,step,reason,danger):
     return tags
 
 RARE={'pawn_sacrifice','delayed_sacrifice','sacrifice','exchange_loss','risky_capture'}
+SELECTION='2.2'
+
+def capture_decision(a,d,tags,step,reason,direct,ex,pa,pd,played,short):
+    """Keep a capture only when there is a concrete reason to hesitate.
+
+    The opponent simply using the piece we ignored does not prove a dilemma.
+    Compare the exact four displayed choices, not the engine's unused fifth.
+    """
+    if not a['take']:return 'quiet_move'
+    if RARE.intersection(tags):return 'sacrifice'
+    # A material concession by the capturing piece itself, including recovery
+    # later in the line, is different from simply pocketing a loose piece.
+    lost=a['lost']
+    costly=bool(lost and a['path'][lost-1]['net']<=-300 and
+                a['path'][lost-1]['value']-a['take']>=300)
+    if costly and direct and (a['src'] in d['saved'] or 'recover' in tags or
+            (ex and not ex['temporary'] and ex['delta']>=300)):
+        return 'costly_trade'
+    if not direct or step<3 or pd<.22 or pd<.8*pa:return None
+    line=d['path']; same=a['dst']==d['dst'] and a['src']!=d['src']
+    # If ignoring the target immediately costs a silver or more, it isn't
+    # a credible alternative just because its first move looks flashy.
+    if line[1]['net']<=-300 and line[2]['net']<=-300:return None
+    if any(e['piece']==a['dst'] and e['value']>=300 for e in line[1:step:2]):
+        return None
+    if same:
+        # The point here is WHICH piece takes, and what changes afterwards.
+        if d['paid'] and line[2]['net']<=-300:return None
+        return 'choice_of_capturer'
+    # Removing an invading promoted minor, or an ordinary recapture, is
+    # especially reflexive. Only stronger evidence can rescue these.
+    target=a['board'].piece_type_at(a['dst'])
+    cleanup=target in (s.PROM_PAWN,s.PROM_LANCE,s.PROM_KNIGHT,s.PROM_SILVER)
+    fork_now=line[0]['fork'] and not d['paid']
+    competing_take=d['take']>=max(300,a['take']) and line[2]['net']>=0
+    natural=d['move'] in (played,short)
+    save_more=any(VALUE[a['board'].piece_type_at(k)]>a['take'] for k in d['saved']-a['saved'])
+    if not (fork_now or competing_take or (natural and save_more)):return None
+    if (cleanup or a['retake'] or a['free']) and not (natural and pd>=pa):return None
+    # Require a new event related to one of the root moves. The initial
+    # gain itself and unrelated later trades never qualify as that event.
+    e=(a['path'] if step%2 else line)[step-1]
+    involved={a['src'],d['src']}-{None}
+    if e['piece'] not in involved and e['taken'] not in involved and (
+            reason not in ('deflection','opened_line') and e['dst'] not in (a['dst'],d['dst'])):
+        return None
+    return 'competing_plan'
+
 def assess(fs,indices,scores,played,short,danger,worst=False):
     opts=[fs[i] for i in indices];a=opts[0];goal=3 if worst else 0
     def credible(d):
@@ -310,6 +358,10 @@ def assess(fs,indices,scores,played,short,danger,worst=False):
         if entropy<1.35 and not (rare and useful==3 and sum(v>=.18 for v in p[1:])>=2):continue
         obvious=(a['retake'] or (a['free'] and a['take']>=300) or retreat) and not rare
         if not worst and obvious and (p[i]<.25 or not direct):continue
+        # Blunder avoidance asks for the worst move, not for the capture.
+        decision='find_worst' if worst else capture_decision(
+            a,d,tags,step,reason,direct,ex,p[0],p[i],played,short)
+        if decision is None:continue
         if d['move']==short and short!=a['move']:tags.append('search_flip')
         opposed=bool(set(tags)&{'attack_defense','order','counterattack','decline_major'} or
                      (a['take'] and a['src'] in d['saved']) or (a['escape'] and d['take']))
@@ -329,7 +381,8 @@ def assess(fs,indices,scores,played,short,danger,worst=False):
         if total<60 or (not worst and gap>1000 and not (rare and direct and total>=80 and m>=25 and n>=20)):continue
         grade='SSS' if total>=90 else 'SS' if total>=80 else 'S' if total>=70 else 'A'
         if m<20 or n<15 or (rare and n<20):grade='A'
-        quality=dict(version=2,revision='2.1',grade=grade,points=total,ambiguity=m,surprise=surprise,explanation=n,
+        # revision is the study payload format used by issued attempts.
+        quality=dict(version=2,revision='2.1',selection=SELECTION,captureDecision=decision,grade=grade,points=total,ambiguity=m,surprise=surprise,explanation=n,
                      entropy=round(entropy,4),weights=[round(x,4) for x in p],contrast=i,ply=step,event=reason,
                      capture=bool(a['take']),retake=a['retake'],themes=tags,direct=direct,exchange=ex,
                      sourceValue=VALUE[a['kind']],takenValue=a['take'],hitLast=a['hitLast'],

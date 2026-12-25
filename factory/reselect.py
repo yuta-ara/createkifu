@@ -1,12 +1,16 @@
 """Rebuild training only, from verified search blobs. Never move the engine cursor."""
 import os,json,gzip,collections,re
 from storage import LIVE,Store,ROOT,encode,zipdata,note,digest
-from quality import select4,RARE
+from quality import select4,RARE,SELECTION
 from analyse import normal,shogi,sha
 KEY='factory/selection-v2/current.json'
 MODES=('general','only_best','heaven_hell','endurance','close_call','avoid_blunder')
 def validate(q):
     opts=q['candidates']; lines=q['lines']; metrics=q['quality']
+    if metrics['selection']!=SELECTION:raise ValueError('mixed selection versions')
+    if metrics['capture'] and 'avoid_blunder' not in q['modes'] and metrics['captureDecision'] not in (
+            'sacrifice','costly_trade','choice_of_capturer','competing_plan'):
+        raise ValueError('unexplained capture')
     if len(lines)!=5 or len(opts)!=4 or len(set(m for m,p in opts))!=4:raise ValueError('invalid options')
     if q['best_move']!=opts[0][0] or q['win_rate']!=opts[0][1]:raise ValueError('invalid answer')
     if not all(any(l['pv'][0]==m and l['rate']==p for l in lines) for m,p in opts):raise ValueError('wrong choice rate')
@@ -23,10 +27,10 @@ def rebuild(store,version,force=False,fingerprint=None):
     state=store.state()
     if not state['head']:raise ValueError('no source')
     old=json.loads(store.read(KEY,b'{}'))
-    force=force or old.get('revision')!='2.1'
+    force=force or old.get('revision')!=SELECTION
     active={} if force else old
     prior_ids=set(json.loads(gzip.decompress(store.read('datasets/'+old['version']+'/ids.json.gz')))) if force and old else set()
-    seen=set(); reserved=set()
+    seen=set(); reserved=set(); gold_examples=set()
     if active:
         seen=set(json.loads(gzip.decompress(store.read('datasets/'+active['version']+'/ids.json.gz'))))
         if len(seen)!=active['total']:raise ValueError('bad previous index')
@@ -54,6 +58,14 @@ def rebuild(store,version,force=False,fingerprint=None):
             if rec[6] is None:continue
             stats['deep']+=1
             found=select4(rec,predecessors.get((rec[0],rec[1])))
+            # Audit only. Never key admission on a coordinate, game, or position ID.
+            if force and rec[6] and rec[6][0]['move'] in ('4g5g','6c5c'):
+                pos=normal(shogi.Board(rec[2]))
+                b=shogi.Board(pos)
+                if (b.piece_at(shogi.SQUARE_NAMES.index('4g'))==shogi.Piece(shogi.GOLD,shogi.BLACK) and
+                    b.piece_at(shogi.SQUARE_NAMES.index('5g'))==shogi.Piece(shogi.PROM_PAWN,shogi.WHITE) and
+                    ((rec[2].split()[1]=='b')==(rec[6][0]['move']=='4g5g'))):
+                    gold_examples.add(sha(' '.join(pos.split()[:3]).encode())[:24])
             # Report the result of the silver-retreat regression without publishing a board or move.
             if not active and rec[1]<100 and '2P' in rec[2].split()[2].upper():
                 k=' '.join(normal(shogi.Board(rec[2])).split()[:3])
@@ -83,6 +95,8 @@ def rebuild(store,version,force=False,fingerprint=None):
             stats['risky_capture']+=int('risky_capture' in q['themes'])
             stats['general_capture']+=int('general' in groups and q['quality']['capture'])
             metrics=q['quality']
+            if metrics['capture'] and 'avoid_blunder' not in groups:
+                stats['kept_'+metrics['captureDecision']]+=1
             if metrics['exchange']:stats['settled']+=1
             if metrics['hitLast']:stats['hit_last']+=1
             if metrics['direct']:stats['direct']+=1
@@ -101,8 +115,10 @@ def rebuild(store,version,force=False,fingerprint=None):
     if not active and not stats['general_capture']:raise ValueError('missing capture answers')
     if sum(x['count'] for x in batches)!=len(seen):raise ValueError('count mismatch')
     if force and old:
+        note(f"Gold taking promoted pawn (4g5g): deep distinct={len(gold_examples)}, previous={len(gold_examples&prior_ids)}, selected={len(gold_examples&seen)}, practice={len(gold_examples&reserved)}")
+        note(f"Before: {old['total']} questions, {old['stats']['capture']} captures, general={old['groups']['general']}, general captures={old['stats']['general_capture']}")
         note(f"Compared with {old['version']}: retained={len(seen&prior_ids)}, new={len(seen-prior_ids)}, retired={len(prior_ids-seen)}")
-    if force and old.get('revision')=='2.1' and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
+    if force and old.get('revision') in ('2.1',SELECTION) and totals['general']<old['groups']['general']//2:raise ValueError('unexpected drop in coverage')
     base='datasets/'+version+'/'
     if store.read(base+'manifest.json'):raise ValueError('immutable version already written')
     if not active:
@@ -116,8 +132,8 @@ def rebuild(store,version,force=False,fingerprint=None):
     store.put(base+'manifest.json',encode(dict(format=1,version=version,ms=30000,count=len(rows),blockSize=256,groups=groups,refs=dict(refs))))
     store.put(base+'ids.json.gz',zipdata(sorted(seen)))
     stats.update(active.get('stats',{}))
-    cat=dict(version=version,code=fingerprint,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,revision='2.1',choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
-    if old and old.get('revision')!='2.1' and (totals['general']<50 or len(seen)<100):
+    cat=dict(version=version,code=fingerprint,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,revision=SELECTION,choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    if old and old.get('revision')!=SELECTION and (totals['general']<50 or len(seen)<100):
         raise ValueError('insufficient coverage after revision')
     store.put(base+'catalog.json',encode(cat))
     if json.loads(store.read(KEY,b'{}'))!=old:raise ValueError('another selection was published')
