@@ -1,6 +1,6 @@
 """Rebuild training only, from verified search blobs. Never move the engine cursor."""
 import os,json,gzip,collections,re
-from storage import Store,ROOT,encode,zipdata,note,digest
+from storage import LIVE,Store,ROOT,encode,zipdata,note,digest
 from quality import select4,RARE
 from analyse import normal,shogi,sha
 KEY='factory/selection-v2/current.json'
@@ -11,10 +11,15 @@ def validate(q):
     if q['best_move']!=opts[0][0] or q['win_rate']!=opts[0][1]:raise ValueError('invalid answer')
     if not all(any(l['pv'][0]==m and l['rate']==p for l in lines) for m,p in opts):raise ValueError('wrong choice rate')
     if metrics['points']!=sum(metrics[k] for k in ('ambiguity','surprise','explanation')) or not 60<=metrics['points']<=100:raise ValueError('quality')
+    if not 1<=metrics['contrast']<=3:raise ValueError('missing alternative')
+    lengths={l['pv'][0]:len(l['pv']) for l in lines}
+    end=min(lengths[opts[i][0]] for i in (0,metrics['contrast']))
+    if not 2<=metrics['ply']<=end or (metrics['exchange'] and metrics['exchange']['at']>end):
+        raise ValueError('unreachable study position')
     rates=[round(p,1) for m,p in opts]
     if rates!=sorted(rates,reverse=True) or (rates[-2]<=rates[-1] if 'avoid_blunder' in q['modes'] else rates[0]<=rates[1]):raise ValueError('ambiguous answer')
 
-def rebuild(store,version,force=False):
+def rebuild(store,version,force=False,fingerprint=None):
     state=store.state()
     if not state['head']:raise ValueError('no source')
     old=json.loads(store.read(KEY,b'{}'))
@@ -111,7 +116,7 @@ def rebuild(store,version,force=False):
     store.put(base+'manifest.json',encode(dict(format=1,version=version,ms=30000,count=len(rows),blockSize=256,groups=groups,refs=dict(refs))))
     store.put(base+'ids.json.gz',zipdata(sorted(seen)))
     stats.update(active.get('stats',{}))
-    cat=dict(version=version,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,revision='2.1',choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
+    cat=dict(version=version,code=fingerprint,reserved=sorted(reserved),practice=practice_version,source=state['head'],policy=2,revision='2.1',choices=4,total=len(seen),groups=dict(totals),batches=batches,stats=dict(stats))
     if old and old.get('revision')!='2.1' and (totals['general']<50 or len(seen)<100):
         raise ValueError('insufficient coverage after revision')
     store.put(base+'catalog.json',encode(cat))
@@ -119,7 +124,34 @@ def rebuild(store,version,force=False):
     store.put(KEY,encode(cat))
     note(f"Activated four-choice catalog {version} for {state['head']}, total {len(seen)}, stats {dict(stats)}")
 
+def verify_live(cat):
+    import urllib.request,time
+    def probe(mode):
+        req=urllib.request.Request(LIVE+'/factory/status?probe='+mode,
+            headers={'Accept':'application/json','Cache-Control':'no-cache','User-Agent':'Kigan-assets/1.0'})
+        for i in range(4):
+            try:
+                with urllib.request.urlopen(req,timeout=20) as res:return json.load(res)
+            except (ValueError,OSError):
+                if i==3:raise
+                time.sleep(2**i)
+    actual=probe('selection')
+    for key in ('revision','version','source','choices','total','groups'):
+        if actual.get(key)!=cat[key]:raise ValueError('live selection mismatch: '+key)
+    for mode in MODES:
+        result=probe('mixed' if mode=='general' else mode)
+        if not (result.get('valid') and result.get('choices')==4 and result.get('lines')==5):
+            raise ValueError('live question invalid: '+mode)
+    note(f"VERIFIED production {cat['version']}, revision {cat['revision']}, {cat['total']} questions, all six modes returned 4 choices and 5 lines")
+
 if __name__=='__main__':
     v='q4-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
     store=Store()
-    rebuild(store,v,os.getenv('REBUILD')=='true')
+    # A queued run may check out the newest main. Avoid publishing it twice.
+    from pathlib import Path
+    fingerprint=digest(b'\n'.join(Path(__file__).with_name(name).read_bytes()
+        for name in ('quality.py','reselect.py','select_questions.py','analyse.py')))
+    active=json.loads(store.read(KEY,b'{}'))
+    force=os.getenv('REBUILD')=='true' and (os.getenv('GITHUB_EVENT_NAME')!='push' or active.get('code')!=fingerprint)
+    rebuild(store,v,force,fingerprint)
+    verify_live(json.loads(store.read(KEY)))

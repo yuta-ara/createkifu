@@ -205,7 +205,8 @@ def proof(a,d):
     if 'open' not in a:a['open']=opening(a['board'],a)
     if a['open']:
         step,reason=a['open']
-        if not any(e['dst']==pa[step-1]['dst'] and (e['fork'] or e['value']>=300) for e in pd[::2]):
+        # Both study buttons must be able to display the evidence at this ply.
+        if step<=len(pd) and not any(e['dst']==pa[step-1]['dst'] and (e['fork'] or e['value']>=300) for e in pd[::2]):
             events.append((True,step,reason))
     for j,(x,y) in enumerate(list(zip(pa,pd))[1:12],1):
         good,bad=(x,y) if j%2==0 else (y,x)
@@ -236,7 +237,8 @@ def exchange_tags(a,d,ex,gap,direct,reason):
     net,D=ex['best'],ex['delta']
     if net<0 and D<=-300:tags.append('minimize')
     if d['take']>=300 and D<=-300:tags.append('capture_trap')
-    if (a['cost']['low']<=-300 and net>=-100 and a['cost']['low']+300<=net
+    prior_low=min(e['net'] for e in a['path'][:ex['at']])
+    if (prior_low<=-300 and net>=-100 and prior_low+300<=net
         and any(e['step']>=5 and e['value']>=300 and (e['piece']==a['path'][0]['piece'] or
         e['taken']==a['path'][1]['piece']) for e in a['path'][:ex['at']])):tags.append('recover')
     if not direct or gap<250:return tags

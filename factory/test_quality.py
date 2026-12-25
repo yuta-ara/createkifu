@@ -55,6 +55,20 @@ class QualityTest(unittest.TestCase):
         ex=compare(f['path'],[dict(e,net=0,plain=0) for e in f['path']])
         self.assertIn('sacrifice',exchange_tags(f,dict(saved=set(),take=0),ex,400,True,'prevention'))
         self.assertNotIn('sacrifice',exchange_tags(f,dict(saved=set(),take=0),ex,400,False,'material'))
+    def test_short_contrast(self):
+        b=s.Board('8k/9/3s5/4p4/3GR4/9/9/9/4K4 b - 35')
+        def line(pv):return features(b,dict(move=pv[0],pv=pv),None,attacked(b))
+        a=line(['5e5d','6c5d','6e5d','1a1b','5i5h'])
+        a['open']=(5,'deflection')
+        d=line(['5e4e','1a1b','5i5h'])
+        self.assertIsNone(proof(a,d))
+    def test_no_future_recovery(self):
+        a=dict(path=[dict(net=0,step=i,value=0) for i in range(1,8)],paid=False,
+               exposed=False,kind=s.SILVER,cost=dict(low=-450))
+        a['path'][4].update(value=300,piece=1)
+        a['path'][0].update(piece=1)
+        result=exchange_tags(a,dict(take=0),dict(temporary=False,best=0,delta=0,at=5),0,False,None)
+        self.assertNotIn('recover',result)
     def test_pinned(self):
         b=s.Board('3k5/9/3s5/4R4/9/9/9/9/3LK4 w - 36')
         self.assertFalse(capture(b,s.WHITE,s.SQUARE_NAMES.index('5d')))
