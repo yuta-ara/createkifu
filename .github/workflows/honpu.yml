@@ -1,0 +1,31 @@
+name: Index published game continuations
+on:
+  push:
+    branches: [main]
+    paths: ['factory/honpu.py', '.github/workflows/honpu.yml']
+  workflow_run:
+    workflows: ['Curate four-choice questions']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: kigan-honpu
+  cancel-in-progress: false
+jobs:
+  index:
+    if: vars.FACTORY_PAUSED != '1' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python -m pip install boto3==1.38.46
+      - name: Verify and index published records
+        env:
+          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python factory/honpu.py
